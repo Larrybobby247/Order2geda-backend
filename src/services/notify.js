@@ -33,6 +33,7 @@ export async function notify(userId, type, title, body, relatedEntity, io = _io,
   try {
     const n = await Notification.create({ recipient: userId, type, title, body, relatedEntity, channels: ['in-app', 'email', 'push'] });
     io?.to(`user:${userId}`).emit('notification:new', n);
+    if (email === false) return; // in-app only (used for frequent, low-priority updates such as delivery-share recalculations)
     const u = await User.findById(userId).select('email notificationPreferences fcmTokens');
     if (u?.notificationPreferences?.email !== false) {
       const t = email?.template || 'notification';

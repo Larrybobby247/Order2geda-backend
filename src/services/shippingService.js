@@ -4,6 +4,7 @@ import { Order, Payment, Room, User, ShippingInvoice, ShippingFeeLog } from '../
 import { notify } from './notify.js';
 import { httpError } from '../utils/httpError.js';
 import * as paystack from './paystack.js';
+import { deliveryOverview } from './deliveryService.js';
 const CONFIRMED = { paymentStatus: 'PAID', orderStatus: { $nin: ['CANCELLED'] }, refundStatus: { $nin: ['DUE', 'COMPLETED'] } }; // only confirmed product orders can be invoiced
 export const confirmedOrders = (roomId) => Order.find({ room: roomId, ...CONFIRMED });
 const log = (inv, action, prev, next, actor, note) => ShippingFeeLog.create({ invoice: inv._id, order: inv.order, room: inv.room, action, previousAmount: prev, newAmount: next, by: actor?._id, byRole: actor?.role, note });
@@ -89,4 +90,13 @@ export async function markShippingPaid(pay, io) {
   if (result?.paid) { const o = await Order.findById(result.inv.order).select('orderReference'); io?.to(`user:${result.inv.customer}`).emit('order:updated', { orderId: result.inv.order, status: 'SHIPPING_PAID' }); notify(result.inv.customer, 'shipping', 'Shipping payment received', `Shipping for ${o?.orderReference} is paid.`, { kind: 'Invoice', id: result.inv._id }, io, { template: 'shippingPaid', data: { invoice: result.inv.invoiceNumber, reference: o?.orderReference, amount: pay.amount, path: `/app/shipping/${result.inv._id}` } }); }
   if (result?.flagged) { const admins = await User.find({ role: 'ADMIN' }).select('_id'); admins.forEach((a) => notify(a._id, 'shipping', 'Shipping payment needs review', `Payment ${pay.providerReference} did not match its invoice (revised or already paid). Reconcile or refund it.`)); }
   return pay;
+}
+
+// Turn the room's CONFIRMED delivery fee into per-buyer shipping drafts using the room's sharing method. Goes through saveFees, so it keeps the draft/publish/revise/notify/audit workflow.
+export async function applySharedDeliverySplit(room, actor) {
+  if (!room.delivery?.method) throw httpError(409, 'This room has no shared delivery fee. Set fees per buyer instead.');
+  if (room.delivery.feeStatus !== 'CONFIRMED') throw httpError(409, 'Confirm the actual delivery fee first (it is still an estimate).');
+  const ov = await deliveryOverview(room); const orders = await confirmedOrders(room._id).select('_id customer');
+  const entries = orders.map((o) => ({ orderId: String(o._id), amount: Math.max(100, ov.members.find((m) => m.userId === String(o.customer))?.shareKobo || 0), note: `Shared delivery (${ov.method === 'EQUAL' ? 'equal split' : 'by order value'})` }));
+  if (!entries.length) throw httpError(409, 'There are no confirmed buyers yet.'); return saveFees(room, actor, entries);
 }

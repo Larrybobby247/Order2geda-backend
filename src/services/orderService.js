@@ -9,6 +9,8 @@ import { audit } from './audit.js';
 import { notify } from './notify.js';
 import { closeIfThresholdReached } from './roomService.js';
 import { markShippingPaid } from './shippingService.js';
+import { markSubscriptionPaid } from './subscriptionService.js';
+import { queueDeliveryRecalc } from './deliveryService.js';
 import * as paystack from './paystack.js';
 const ref = () => 'O2G-' + crypto.randomBytes(4).toString('hex').toUpperCase();
 // ---- cancel/release helpers -------------------------------------------------
@@ -32,7 +34,7 @@ export async function reserveCapacity(roomId, user) {
   const session = await mongoose.startSession(); let order;
   try {
     await session.withTransaction(async () => {
-      const room = await Room.findOneAndUpdate({ _id: roomId, status: 'OPEN', participants: user._id }, { $inc: { lockSeq: 1 } }, { new: true, session }); // serialises concurrent payers of one room
+      const room = await Room.findOneAndUpdate({ _id: roomId, status: 'OPEN', roomType: { $ne: 'SUBSCRIPTION' }, participants: user._id }, { $inc: { lockSeq: 1 } }, { new: true, session }); // serialises concurrent payers of one room
       if (!room) throw httpError(409, 'This room is closed or you have not joined it.');
       const drafts = await Product.find({ room: roomId, customer: user._id, status: 'ACTIVE', locked: false }).session(session);
       if (!drafts.length) throw httpError(400, 'Add at least one product first.');
@@ -61,6 +63,7 @@ export async function markPaid(reference, paidKobo, io) {
   const pay = await Payment.findOne({ providerReference: reference }); if (!pay) return null;
   if (paidKobo !== pay.amount) throw new Error('Amount mismatch');
   if (pay.kind === 'SHIPPING') return markShippingPaid(pay, io);
+  if (pay.kind === 'SUBSCRIPTION') return markSubscriptionPaid(pay, io); // same verified-payment pipeline, subscription bookkeeping
   const session = await mongoose.startSession(); let outcome = null;
   try {
     await session.withTransaction(async () => {
@@ -82,7 +85,7 @@ export async function markPaid(reference, paidKobo, io) {
   if (!outcome) return pay;
   const order = await Order.findById(pay.order);
   if (outcome === 'PAID') {
-    await closeIfThresholdReached(order.room, io); await creditReferral(order);
+    await closeIfThresholdReached(order.room, io); await creditReferral(order); queueDeliveryRecalc(order.room);
     const room = await Room.findById(order.room).select('name');
     notify(order.customer, 'payment', 'Payment successful', `Order ${order.orderReference} is paid. These items are now locked.`, { kind: 'Order', id: order._id }, io, { template: 'paymentConfirmation', data: { reference: order.orderReference, room: room?.name, subtotal: order.productSubtotal, commission: order.commissionAmount, amount: pay.amount, path: `/app/orders/${order._id}` } });
   } else {
@@ -120,6 +123,6 @@ export async function completeRefund(refundId, admin, transferReference, io) {
       await audit(admin, 'REFUND_COMPLETED', 'Refund', refund._id, { status: 'APPROVED' }, { status: 'COMPLETED', orderCancelled: order._id }, session); result = refund; cancelled = order;
     });
   } finally { await session.endSession(); }
-  if (cancelled) { io?.to(`user:${cancelled.customer}`).emit('order:cancelled', { orderId: cancelled._id }); io?.to(`room:${cancelled.room}`).emit('order:cancelled', { orderId: cancelled._id }); notify(cancelled.customer, 'refund', 'Refund completed', 'Your refund is complete and your entire order has been cancelled.', { kind: 'Order', id: cancelled._id }, io, { template: 'refund', data: { status: 'COMPLETED', reference: cancelled.orderReference, amount: result.approvedAmount || result.requestedAmount, transfer: transferReference } }); }
+  if (cancelled) { queueDeliveryRecalc(cancelled.room); io?.to(`user:${cancelled.customer}`).emit('order:cancelled', { orderId: cancelled._id }); io?.to(`room:${cancelled.room}`).emit('order:cancelled', { orderId: cancelled._id }); notify(cancelled.customer, 'refund', 'Refund completed', 'Your refund is complete and your entire order has been cancelled.', { kind: 'Order', id: cancelled._id }, io, { template: 'refund', data: { status: 'COMPLETED', reference: cancelled.orderReference, amount: result.approvedAmount || result.requestedAmount, transfer: transferReference } }); }
   return result;
 }
