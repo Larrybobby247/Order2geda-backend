@@ -20,6 +20,8 @@ export function initSockets(httpServer) {
       let replyTo = reply;
       const atts = (Array.isArray(attachments) ? attachments : []).filter((u) => typeof u === 'string' && u.startsWith(CLOUD)).slice(0, 3);
       if (!s.rooms.has(`room:${roomId}`) || (!content.trim() && !atts.length) || content.length > 2000) return ack?.({ error: 'invalid' });
+      const rm = await Room.findById(roomId).select('communicationStatus assignedModerator').lean(); // ordering status never blocks chat; only an explicit "communication closed" does, and moderators can still post updates
+      if (rm?.communicationStatus === 'CLOSED' && !(s.user.role === 'ADMIN' || String(rm.assignedModerator) === String(s.user.id))) return ack?.({ error: 'communication_closed' });
       if (replyTo && !(await Message.exists({ _id: replyTo, room: roomId }))) replyTo = undefined;
       const m = await Message.create({ room: roomId, sender: s.user.id, content: content.trim(), replyTo, attachments: atts }); // persist before broadcast
       await m.populate([{ path: 'sender', select: 'fullName profileImage role' }, { path: 'replyTo', select: 'content sender', populate: { path: 'sender', select: 'fullName' } }]);
