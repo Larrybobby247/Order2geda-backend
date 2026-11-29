@@ -16,8 +16,19 @@ const roomSchema = new Schema({
   targetAmount:{type:Number,required:true}, bufferPercentage:{type:Number,default:5},
   closingThreshold:{type:Number,required:true}, acceptedProductTotal:{type:Number,default:0},
   participants:[{type:oid,ref:'User'}], assignedModerator:{type:oid,ref:'User'}, state:String, area:String, stateKey:{type:String,index:true}, areaKey:String, lockSeq:{type:Number,default:0},
-  status:{type:String,enum:['OPEN','CLOSED','PROCESSING','COMPLETED','CANCELLED'],default:'OPEN'}, deadline:Date, closedAt:Date
+  status:{type:String,enum:['OPEN','CLOSED','PROCESSING','COMPLETED','CANCELLED'],default:'OPEN'}, deadline:Date, closedAt:Date,
+  // ---- multi-category upgrade. `status` stays the ORDERING status; communication is tracked separately. Legacy rooms have none of these fields (=> PHYSICAL, no capacity cap, chat open).
+  roomType:{type:String,enum:['PHYSICAL','SUBSCRIPTION'],default:'PHYSICAL',index:true},
+  catalogCategory:String, catalogProduct:{type:oid,ref:'CatalogProduct'}, catalogPlan:{type:oid,ref:'CatalogPlan'},
+  capacity:Number, // creator included; 2-10; undefined on legacy rooms = uncapped
+  communicationStatus:{type:String,enum:['OPEN','CLOSED'],default:'OPEN'}, communicationClosedAt:Date,
+  delivery:{ method:{type:String,enum:['EQUAL','PROPORTIONAL']}, estimatedFee:Number, confirmedFee:Number, feeStatus:{type:String,enum:['ESTIMATED','CONFIRMED']}, updatedBy:{type:oid,ref:'User'}, updatedAt:Date, lastShares:Object },
+  subscription:{ productName:String, planName:String, categoryName:String, icon:String, billingPeriod:String, durationMonths:Number, sharingNotes:String,
+    price:{ currency:String, officialPrice:Number, exchangeRate:Number, convertedKobo:Number, priceVerified:Boolean, capturedAt:Date },
+    totalKobo:Number, perMemberKobo:Number, fundingTargetKobo:Number, feeRate:{type:Number,default:0},
+    purchaseStatus:{type:String,enum:['AWAITING_FUNDING','FUNDED','PURCHASED','ACTIVATED']}, fundedAt:Date, purchasedAt:Date, activatedAt:Date, confirmedBy:{type:oid,ref:'User'}, note:String }
 }, t);
+roomSchema.index({roomType:1,status:1,createdAt:-1});
 roomSchema.index({visibility:1,status:1,createdAt:-1}); roomSchema.index({visibility:1,status:1,stateKey:1,areaKey:1});
 export const Room = model('Room', roomSchema);
 export const Product = model('Product', new Schema({
@@ -46,7 +57,8 @@ export const BulkOrder = model('BulkOrder', new Schema({
 export const Payment = model('Payment', new Schema({
   customer:{type:oid,ref:'User'}, order:{type:oid,ref:'Order',index:true}, provider:{type:String,default:'paystack'},
   providerReference:{type:String,unique:true}, amount:Number, commissionAmount:Number, shippingAmount:Number,
-  status:{type:String,enum:['PENDING','SUCCESS','FAILED'],default:'PENDING'}, verifiedAt:Date, kind:{type:String,enum:['PRODUCT','SHIPPING'],default:'PRODUCT',index:true}, invoice:{type:oid,ref:'ShippingInvoice'}, flag:String
+  status:{type:String,enum:['PENDING','SUCCESS','FAILED'],default:'PENDING'}, verifiedAt:Date, kind:{type:String,enum:['PRODUCT','SHIPPING','SUBSCRIPTION'],default:'PRODUCT',index:true}, invoice:{type:oid,ref:'ShippingInvoice'}, flag:String,
+  room:{type:oid,ref:'Room',index:true}, contribution:{type:oid,ref:'SubscriptionContribution',index:true}
 }, t));
 export const Refund = model('Refund', new Schema({
   customer:{type:oid,ref:'User'}, order:{type:oid,ref:'Order',unique:true}, originalPayment:{type:oid,ref:'Payment'},
@@ -73,7 +85,7 @@ export const ModeratorCompensation = model('ModeratorCompensation', compSchema);
 const msgSchema = new Schema({
   room:{type:oid,ref:'Room'}, sender:{type:oid,ref:'User'}, content:String,
   messageType:{type:String,enum:['USER','SYSTEM','ANNOUNCEMENT'],default:'USER'}, attachments:[String],
-  replyTo:{type:oid,ref:'Message'}, pinned:{type:Boolean,default:false}, deletedAt:Date
+  replyTo:{type:oid,ref:'Message'}, pinned:{type:Boolean,default:false}, pinnedBy:{type:oid,ref:'User'}, pinnedAt:Date, deletedAt:Date
 }, t);
 msgSchema.index({room:1,createdAt:-1});
 export const Message = model('Message', msgSchema);
@@ -104,3 +116,23 @@ export const Setting = model('Setting', new Schema({ key:{type:String,unique:tru
 export const AuditLog = model('AuditLog', new Schema({
   actor:{type:oid,ref:'User'}, actorRole:String, action:String, entityType:String, entityId:oid, previousValues:Object, newValues:Object, metadata:Object
 }, { timestamps:{createdAt:'timestamp',updatedAt:false} }));
+
+// ---- Catalogue: categories -> products -> plans. Managed by admins; users can only choose from it, never type a price.
+export const CatalogCategory = model('CatalogCategory', new Schema({ slug:{type:String,unique:true,required:true}, name:{type:String,required:true}, description:String, icon:String,
+  kind:{type:String,enum:['PHYSICAL','SUBSCRIPTION'],default:'SUBSCRIPTION'}, sortOrder:{type:Number,default:100}, active:{type:Boolean,default:true} }, t));
+export const CatalogProduct = model('CatalogProduct', new Schema({ slug:{type:String,unique:true,required:true}, category:{type:String,index:true,required:true}, name:{type:String,required:true}, description:String, icon:String,
+  website:String, sortOrder:{type:Number,default:100}, active:{type:Boolean,default:true} }, t));
+// officialPrice is the provider's own price in minor units (USD cents or NGN kobo). Naira is computed, never stored as the source of truth.
+export const CatalogPlan = model('CatalogPlan', new Schema({ slug:{type:String,required:true}, product:{type:oid,ref:'CatalogProduct',index:true,required:true}, name:{type:String,required:true}, description:String,
+  currency:{type:String,enum:['USD','NGN'],required:true}, officialPrice:{type:Number,required:true,min:1}, billingPeriod:{type:String,enum:['MONTHLY','QUARTERLY','SEMI_ANNUAL','YEARLY','ONE_TIME'],default:'MONTHLY'}, durationMonths:{type:Number,default:1},
+  minMembers:{type:Number,default:2}, maxMembers:{type:Number,default:10},
+  groupEligible:{type:Boolean,default:false}, sharingNotes:String, // admin confirms the provider's terms allow group use before enabling
+  priceVerified:{type:Boolean,default:false}, verifiedAt:Date, verifiedBy:{type:oid,ref:'User'}, sourceNote:String,
+  sortOrder:{type:Number,default:100}, active:{type:Boolean,default:true} }, t));
+// One row per member per subscription room. paidKobo counts ONLY verified payments (contribution part, fees excluded).
+const contribSchema = new Schema({ room:{type:oid,ref:'Room',required:true}, member:{type:oid,ref:'User',required:true}, requiredKobo:{type:Number,required:true},
+  paidKobo:{type:Number,default:0}, feePaidKobo:{type:Number,default:0}, unappliedKobo:{type:Number,default:0}, refundedKobo:{type:Number,default:0},
+  status:{type:String,enum:['AWAITING_PAYMENT','PARTIALLY_PAID','FULLY_PAID','PAYMENT_FAILED','REFUNDED'],default:'AWAITING_PAYMENT'}, lastAttemptFailed:{type:Boolean,default:false},
+  refundDue:{type:Boolean,default:false}, paidAt:Date, refundedAt:Date, refundReference:String, refundedBy:{type:oid,ref:'User'} }, t);
+contribSchema.index({ room:1, member:1 }, { unique:true });
+export const SubscriptionContribution = model('SubscriptionContribution', contribSchema);
