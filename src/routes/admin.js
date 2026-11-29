@@ -12,21 +12,23 @@ import { completeRefund } from '../services/orderService.js';
 import { notify, sendTemplate } from '../services/notify.js';
 import { audit } from '../services/audit.js';
 import { pct } from '../utils/money.js';
+import { flagSubscriptionRefunds } from '../services/subscriptionService.js';
 const r = Router(); r.use(requireAuth, requireRole('ADMIN'));
 r.get('/dashboard', wrap(async (req, res) => {
   const ship = await ShippingInvoice.aggregate([{ $match: { status: { $in: ['PUBLISHED', 'PAID'] } } }, { $group: { _id: '$status', t: { $sum: '$amount' } } }]);
+  const [subRooms, subFunded] = await Promise.all([Room.countDocuments({ roomType: 'SUBSCRIPTION' }), Room.countDocuments({ roomType: 'SUBSCRIPTION', 'subscription.purchaseStatus': { $in: ['FUNDED', 'PURCHASED', 'ACTIVATED'] } })]);
   const [customers, activeRooms, orders, rev, pendingRefunds] = await Promise.all([
     User.countDocuments({ role: 'CUSTOMER' }), Room.countDocuments({ status: 'OPEN' }), Order.countDocuments(),
     Order.aggregate([{ $match: { paymentStatus: 'PAID' } }, { $group: { _id: null, gross: { $sum: '$productSubtotal' }, commission: { $sum: '$commissionAmount' } } }]),
     Refund.countDocuments({ status: 'PENDING' })]);
-  res.json({ customers, activeRooms, orders, gross: rev[0]?.gross || 0, commission: rev[0]?.commission || 0, pendingRefunds, shippingReceived: ship.find((x) => x._id === 'PAID')?.t || 0, shippingOutstanding: ship.find((x) => x._id === 'PUBLISHED')?.t || 0 });
+  res.json({ subscriptionRooms: subRooms, subscriptionRoomsFunded: subFunded, customers, activeRooms, orders, gross: rev[0]?.gross || 0, commission: rev[0]?.commission || 0, pendingRefunds, shippingReceived: ship.find((x) => x._id === 'PAID')?.t || 0, shippingOutstanding: ship.find((x) => x._id === 'PUBLISHED')?.t || 0 });
 }));
 r.get('/users', wrap(async (req, res) => res.json(await User.find().select('-passwordHash -totpSecret -verifyTokenHash -resetTokenHash').sort({ createdAt: -1 }).limit(100).lean())));
 r.patch('/users/:id/status', wrap(async (req, res) => {
   const u = await User.findByIdAndUpdate(req.params.id, { accountStatus: req.body.status });
   await audit(req.user, 'USER_STATUS', 'User', u._id, { status: u.accountStatus }, { status: req.body.status }); res.json({ ok: true });
 }));
-r.get('/rooms', wrap(async (req, res) => res.json(await Room.find().sort({ createdAt: -1 }).limit(100).lean())));
+r.get('/rooms', wrap(async (req, res) => { const { type, status } = req.query; const f = {}; if (type === 'SUBSCRIPTION') f.roomType = 'SUBSCRIPTION'; else if (type === 'PHYSICAL') f.roomType = { $ne: 'SUBSCRIPTION' }; if (status) f.status = String(status); res.json(await Room.find(f).sort({ createdAt: -1 }).limit(200).lean()); }));
 r.post('/rooms/:id/assign', wrap(async (req, res) => {
   const mod = await User.findOne({ _id: req.body.moderatorId, role: 'MODERATOR', accountStatus: 'ACTIVE' });
   if (!mod) return res.status(404).json({ error: 'Moderator not found' });
@@ -43,7 +45,7 @@ r.post('/moderators/invite', wrap(async (req, res) => {
   sendTemplate(email, 'moderatorInvitation', { email, days: 3, path: `/moderator/invite/${token}` });
   res.status(201).json({ ok: true, devInviteToken: process.env.NODE_ENV === 'production' ? undefined : token });
 }));
-r.get('/payments', wrap(async (req, res) => res.json(await Payment.find().populate('customer', 'fullName email').populate('order', 'orderReference').sort({ createdAt: -1 }).limit(100).lean())));
+r.get('/payments', wrap(async (req, res) => res.json(await Payment.find(req.query.kind ? { kind: String(req.query.kind) } : {}).populate('customer', 'fullName email').populate('order', 'orderReference').populate('room', 'name').sort({ createdAt: -1 }).limit(100).lean())));
 r.get('/refunds', wrap(async (req, res) => res.json(await Refund.find(req.query.status ? { status: req.query.status } : {}).sort({ createdAt: -1 }).limit(100).select('-encryptedAccountNumber').lean())));
 r.patch('/refunds/:id/status', wrap(async (req, res) => {
   const { status, transferReference } = req.body;
@@ -119,6 +121,7 @@ r.post('/rooms/:id/status', wrap(async (req, res) => {
   const prev = await Room.findOneAndUpdate({ _id: req.params.id, status: { $in: ['OPEN', 'CLOSED'] } }, { status, closedAt: new Date() });
   if (!prev) return res.status(409).json({ error: 'Room cannot be changed from its current status' });
   await audit(req.user, 'ROOM_' + status, 'Room', prev._id, { status: prev.status }, { status, reason });
+  if (status === 'CANCELLED' && prev.roomType === 'SUBSCRIPTION') await flagSubscriptionRefunds(prev, req.app.get('io')); // everyone who paid is owed a refund
   req.app.get('io')?.to(`room:${prev._id}`).emit('room:closed', { roomId: prev._id }); res.json({ ok: true }); // refunds for paid orders are handled separately by an admin
 }));
 r.get('/compensation/rules', wrap(async (req, res) => res.json(await CompensationRule.find().populate('moderator', 'fullName').populate('room', 'name').sort({ createdAt: -1 }).limit(100).lean())));

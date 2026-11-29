@@ -8,6 +8,7 @@ import { getSetting } from '../services/settings.js';
 import { pct } from '../utils/money.js';
 import { httpError } from '../utils/httpError.js';
 import * as paystack from '../services/paystack.js';
+import { markSubscriptionFailed } from '../services/subscriptionService.js';
 const r = Router();
 const needPolicies = (req) => { if (req.body?.acceptPolicies !== true) throw httpError(400, 'You must accept the purchasing, shipping and refund policies'); };
 const visibleInvoice = (i) => i && ['PUBLISHED', 'PAID'].includes(i.status);
@@ -19,7 +20,8 @@ r.post('/payments/verify', requireAuth, wrap(async (req, res) => { // works for 
   const mine = await Payment.findOne({ providerReference: req.body.reference, customer: req.user._id }); if (!mine) return res.json({ status: 'UNKNOWN' });
   const v = await paystack.verify(req.body.reference);
   if (v.data?.status === 'success') await markPaid(req.body.reference, v.data.amount, req.app.get('io'));
-  const p = await Payment.findById(mine._id); res.json({ status: p.status, kind: p.kind, invoice: p.invoice }); // status always comes from our DB
+  else if (mine.kind === 'SUBSCRIPTION' && ['failed', 'reversed'].includes(v.data?.status)) await markSubscriptionFailed(req.body.reference);
+  const p = await Payment.findById(mine._id); res.json({ status: p.status, kind: p.kind, invoice: p.invoice, roomId: p.kind === 'SUBSCRIPTION' ? p.room : undefined }); // status always comes from our DB
 }));
 // Everything the "pay for my items" screen needs: unpaid drafts, a server-side price preview, room capacity, paid orders.
 r.get('/room/:roomId/cart', requireAuth, wrap(async (req, res) => {

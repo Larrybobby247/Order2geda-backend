@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { Room, Order, Product, User, ShippingInvoice, ShippingFeeLog, Payment } from '../models/index.js';
 import { requireAuth, requireRole, wrap } from '../middleware/auth.js';
-import { confirmedOrders, saveFees, publishFees, setFulfilment, payShippingInvoice } from '../services/shippingService.js';
+import { confirmedOrders, saveFees, publishFees, setFulfilment, payShippingInvoice, applySharedDeliverySplit } from '../services/shippingService.js';
+import { deliveryOverview } from '../services/deliveryService.js';
 import { httpError } from '../utils/httpError.js';
 const r = Router(); r.use(requireAuth);
 // ---------------- buyers ----------------
@@ -18,6 +19,7 @@ const staff = requireRole('MODERATOR', 'ADMIN');
 const guard = wrap(async (req, res, next) => {
   const room = await Room.findById(req.params.roomId); if (!room) return res.status(404).json({ error: 'Room not found' });
   if (req.user.role === 'MODERATOR' && !room.assignedModerator?.equals(req.user._id)) return res.status(403).json({ error: 'This room is not assigned to you' });
+  if (room.roomType === 'SUBSCRIPTION') return res.status(409).json({ error: 'Subscription rooms have no shipping or delivery fees' });
   if (room.status === 'OPEN') return res.status(409).json({ error: 'Shipping opens when the room closes' });
   if (room.status === 'CANCELLED') return res.status(409).json({ error: 'This room was cancelled' });
   req.room = room; next();
@@ -27,11 +29,14 @@ r.get('/rooms/:roomId', staff, guard, wrap(async (req, res) => {
   const orders = await confirmedOrders(req.room._id).populate('customer', 'fullName phone email deliveryAddress location').populate({ path: 'products', match: { status: 'ACTIVE' }, select: 'name quantity price image productUrl' }).sort({ createdAt: 1 }).lean();
   const invs = await ShippingInvoice.find({ room: req.room._id }).lean();
   const buyers = orders.map((o) => ({ order: { _id: o._id, orderReference: o.orderReference, productSubtotal: o.productSubtotal, orderStatus: o.orderStatus }, customer: o.customer, items: o.products, invoice: invs.find((i) => i.order.equals(o._id)) || null }));
-  res.json({ room: { _id: req.room._id, name: req.room.name, status: req.room.status, state: req.room.state, area: req.room.area }, buyers, totals: summary(buyers) });
+  res.json({ room: { _id: req.room._id, name: req.room.name, status: req.room.status, state: req.room.state, area: req.room.area, delivery: req.room.delivery?.method ? { method: req.room.delivery.method, feeStatus: req.room.delivery.feeStatus, feeKobo: req.room.delivery.feeStatus === 'CONFIRMED' ? req.room.delivery.confirmedFee : req.room.delivery.estimatedFee } : null }, buyers, totals: summary(buyers) });
 }));
 const fee = z.object({ orderId: z.string().length(24), amount: z.number().int().min(100).max(1e10), note: z.string().max(200).optional() }); // minimum ₦1; amounts are integer kobo
 r.put('/rooms/:roomId/fees', staff, guard, wrap(async (req, res) => { const { fees } = z.object({ fees: z.array(fee).min(1).max(500) }).parse(req.body); res.json({ results: await saveFees(req.room, req.user, fees) }); }));
 r.post('/rooms/:roomId/fees/bulk', staff, guard, wrap(async (req, res) => { const d = z.object({ orderIds: z.array(z.string().length(24)).min(1).max(500), amount: z.number().int().min(100).max(1e10), note: z.string().max(200).optional() }).parse(req.body); res.json({ results: await saveFees(req.room, req.user, d.orderIds.map((orderId) => ({ orderId, amount: d.amount, note: d.note }))) }); }));
+// Shared delivery fee: shows the equal/proportional split and turns it into the buyers' shipping drafts (still reviewed and published by the moderator).
+r.get('/rooms/:roomId/delivery', staff, guard, wrap(async (req, res) => res.json(await deliveryOverview(req.room))));
+r.post('/rooms/:roomId/fees/apply-split', staff, guard, wrap(async (req, res) => res.json({ results: await applySharedDeliverySplit(req.room, req.user) })));
 r.post('/rooms/:roomId/publish', staff, guard, wrap(async (req, res) => res.json(await publishFees(req.room, req.user))));
 r.post('/rooms/:roomId/fulfilment', staff, guard, wrap(async (req, res) => { const d = z.object({ orderIds: z.array(z.string().length(24)).min(1), status: z.enum(['READY_FOR_DISPATCH', 'DISPATCHED', 'DELIVERED']) }).parse(req.body); res.json(await setFulfilment(req.room, req.user, d.orderIds, d.status, req.app.get('io'))); }));
 r.get('/rooms/:roomId/log', staff, guard, wrap(async (req, res) => {
