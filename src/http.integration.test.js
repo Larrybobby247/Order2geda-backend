@@ -10,7 +10,7 @@ before(async () => {
     if (req.url.includes('/initialize')) { const j = JSON.parse(b); amounts[j.reference] = j.amount; return res.end(JSON.stringify({ status: true, data: { authorization_url: 'https://paystack.test/' + j.reference } })); }
     const ref = decodeURIComponent(req.url.split('/verify/')[1]); res.end(JSON.stringify({ status: true, data: { status: 'success', amount: amounts[ref] } })); }); });
   await new Promise((r) => ps.listen(0, r)); process.env.PAYSTACK_BASE_URL = `http://127.0.0.1:${ps.address().port}`;
-  M = await import('./models/index.js'); ({ sign } = await import('./middleware/auth.js')); const { app } = await import('./app.js'); server = http.createServer(app); await new Promise((r) => server.listen(0, r)); base = `http://127.0.0.1:${server.address().port}/api`;
+  M = await import('./models/index.js'); await M.Setting.create({ key: 'minPhysicalOrderKobo', value: 0 }); /* legacy tests use tiny orders; the ₦20,000 minimum is tested in subscription.integration.test.js */ ({ sign } = await import('./middleware/auth.js')); const { app } = await import('./app.js'); server = http.createServer(app); await new Promise((r) => server.listen(0, r)); base = `http://127.0.0.1:${server.address().port}/api`;
 });
 after(async () => { if (skip) return; server.close(); ps.close(); await mongoose.disconnect(); });
 const mk = async (name, role = 'CUSTOMER') => { const u = await M.User.create({ fullName: name, email: `${name}${++n}@t.com`, passwordHash: 'x', referralCode: `C${n}`, role, emailVerified: true }); return { u, t: sign(u) }; };
