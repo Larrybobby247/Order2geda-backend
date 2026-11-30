@@ -19,9 +19,9 @@ r.get('/', requireAuth, wrap(async (req, res) => {
 r.post('/payments/verify', requireAuth, wrap(async (req, res) => { // works for both product and shipping payments
   const mine = await Payment.findOne({ providerReference: req.body.reference, customer: req.user._id }); if (!mine) return res.json({ status: 'UNKNOWN' });
   const v = await paystack.verify(req.body.reference);
-  if (v.data?.status === 'success') await markPaid(req.body.reference, v.data.amount, req.app.get('io'));
+  let problem; if (v.data?.status === 'success') { try { await markPaid(req.body.reference, v.data, req.app.get('io')); } catch (e) { console.error('verify', req.body.reference, e.message); problem = /mismatch/i.test(e.message) ? 'AMOUNT_MISMATCH' : 'ERROR'; } } // never hide a failure: the page tells the member and admins are alerted
   else if (mine.kind === 'SUBSCRIPTION' && ['failed', 'reversed'].includes(v.data?.status)) await markSubscriptionFailed(req.body.reference);
-  const p = await Payment.findById(mine._id); res.json({ status: p.status, kind: p.kind, invoice: p.invoice, roomId: p.kind === 'SUBSCRIPTION' ? p.room : undefined }); // status always comes from our DB
+  const p = await Payment.findById(mine._id); res.json({ status: p.status, kind: p.kind, invoice: p.invoice, roomId: p.kind === 'SUBSCRIPTION' ? p.room : undefined, problem }); // status always comes from our DB
 }));
 // Everything the "pay for my items" screen needs: unpaid drafts, a server-side price preview, room capacity, paid orders.
 r.get('/room/:roomId/cart', requireAuth, wrap(async (req, res) => {

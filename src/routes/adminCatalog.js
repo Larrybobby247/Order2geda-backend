@@ -6,8 +6,10 @@ import { requireAuth, requireRole, wrap } from '../middleware/auth.js';
 import { audit } from '../services/audit.js';
 import { getRate, seedCatalog } from '../services/catalog.js';
 import { refundContribution, fundingSummary } from '../services/subscriptionService.js';
-import { deliveryOverview } from '../services/deliveryService.js';
+import { deliveryOverview, verifyDelivery } from '../services/deliveryService.js';
 import { reconcilePayments } from '../services/sweeper.js';
+import { markPaid } from '../services/orderService.js';
+import * as paystack from '../services/paystack.js';
 import { httpError } from '../utils/httpError.js';
 const r = Router(); r.use(requireAuth, requireRole('ADMIN'));
 const slug = z.string().trim().toLowerCase().regex(/^[a-z0-9-]{2,40}$/, 'Use lowercase letters, numbers and dashes');
@@ -52,14 +54,22 @@ r.get('/subscriptions/rooms/:id', wrap(async (req, res) => {
   res.json({ summary, payments, contributions });
 }));
 r.post('/subscriptions/contributions/:id/refund', wrap(async (req, res) => { const { transferReference } = z.object({ transferReference: z.string().min(3).max(80) }).parse(req.body); const out = await refundContribution(req.params.id, req.user, transferReference, req.app.get('io')); res.json({ refundedKobo: out.total }); }));
+// Admin re-check of one payment straight from Paystack (fixes payments that succeeded at Paystack but were never recorded).
+r.post('/payments/:id/reverify', wrap(async (req, res) => {
+  const p = await Payment.findById(req.params.id); if (!p) return res.status(404).json({ error: 'Not found' }); if (p.status === 'SUCCESS') return res.json({ status: 'SUCCESS', message: 'Already confirmed.' });
+  const v = await paystack.verify(p.providerReference); const st = v?.data?.status; if (st !== 'success') return res.json({ status: p.status, paystack: st || v?.message || 'unknown', message: `Paystack reports this payment as "${st || 'not found'}".` });
+  try { await markPaid(p.providerReference, v.data, req.app.get('io')); } catch (e) { return res.status(409).json({ error: `Paystack says it succeeded but it could not be applied: ${e.message}. Paystack amount ${v.data.amount}, requested ${v.data.requested_amount ?? 'n/a'}, expected ${p.amount}.` }); }
+  await audit(req.user, 'PAYMENT_REVERIFIED', 'Payment', p._id, { status: p.status }, { status: 'SUCCESS' }); res.json({ status: (await Payment.findById(p._id)).status, message: 'Payment confirmed.' });
+}));
 r.post('/payments/reconcile', wrap(async (req, res) => res.json(await reconcilePayments(req.app.get('io')))));
 
 // ---- physical rooms: shared delivery fees
 r.get('/delivery/rooms', wrap(async (req, res) => {
-  const rooms = await Room.find({ roomType: { $ne: 'SUBSCRIPTION' }, 'delivery.method': { $exists: true }, ...(req.query.status && { status: String(req.query.status) }) }).sort({ createdAt: -1 }).limit(100);
+  const rooms = await Room.find({ roomType: { $ne: 'SUBSCRIPTION' }, 'delivery.method': { $exists: true }, ...(req.query.status && { status: String(req.query.status) }) }).sort({ createdAt: -1 }).limit(100).populate('assignedModerator', 'fullName');
   const inv = await ShippingInvoice.aggregate([{ $match: { room: { $in: rooms.map((x) => x._id) }, status: { $in: ['PUBLISHED', 'PAID'] } } }, { $group: { _id: { room: '$room', s: '$status' }, t: { $sum: '$amount' } } }]);
   const out = []; for (const x of rooms) { const ov = await deliveryOverview(x); const g = (s) => inv.find((i) => i._id.room.equals(x._id) && i._id.s === s)?.t || 0;
-    out.push({ _id: x._id, name: x.name, status: x.status, capacity: x.capacity, members: x.participants.length, method: ov.method, feeStatus: ov.feeStatus, totalFeeKobo: ov.totalFeeKobo, sharedBy: ov.memberCount, receivedKobo: g('PAID'), outstandingKobo: g('PUBLISHED'), estimatedOrderKobo: x.targetAmount, acceptedKobo: x.acceptedProductTotal }); }
+    out.push({ _id: x._id, name: x.name, status: x.status, capacity: x.capacity, members: x.participants.length, method: ov.method, feeStatus: ov.feeStatus, totalFeeKobo: ov.totalFeeKobo, sharedBy: ov.memberCount, receivedKobo: g('PAID'), outstandingKobo: g('PUBLISHED'), estimatedOrderKobo: x.targetAmount, acceptedKobo: x.acceptedProductTotal, moderator: x.assignedModerator?.fullName || null, verified: ov.verified, verifiedAt: ov.verifiedAt }); }
   res.json(out);
 }));
+r.post('/delivery/rooms/:id/verify', wrap(async (req, res) => { const room = await Room.findById(req.params.id); if (!room) return res.status(404).json({ error: 'Not found' }); await verifyDelivery(room, req.user, req.app.get('io')); res.json({ verified: true }); }));
 export default r;
