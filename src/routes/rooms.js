@@ -34,7 +34,7 @@ r.get('/', wrap(async (req, res) => {
   res.json(rooms);
 }));
 const phys = z.object({ name: z.string().min(3), description: z.string().optional(), shoppingPlatform: z.string().trim().min(1).max(40), category: z.string().optional(), coverImage: z.string().url().optional(), targetAmount: z.number().int().positive(), bufferPercentage: z.number().min(0).optional(), visibility: z.enum(['PUBLIC', 'PRIVATE']), deadline: z.string().optional(), state: z.string().min(2), area: z.string().trim().min(2).max(60),
-  capacity: z.number().int().optional(), delivery: z.object({ method: z.enum(DELIVERY_METHODS).default('EQUAL'), estimatedFee: z.number().int().min(0).max(1e10).default(0) }).optional() });
+  capacity: z.number().int().optional() }); // delivery settings are NOT accepted at creation (any `delivery` sent is ignored); the creator/moderator manages them from the room afterwards
 const subs = z.object({ roomType: z.literal('SUBSCRIPTION'), planId: z.string().length(24), capacity: z.number().int(), name: z.string().trim().min(3).max(80).optional(), description: z.string().max(500).optional(), coverImage: z.string().url().optional(), visibility: z.enum(['PUBLIC', 'PRIVATE']), state: z.string().optional(), area: z.string().trim().max(60).optional() });
 r.post('/', requireAuth, requireVerified, wrap(async (req, res) => {
   const isSub = req.body?.roomType === 'SUBSCRIPTION'; let fields, vis;
@@ -43,12 +43,12 @@ r.post('/', requireAuth, requireVerified, wrap(async (req, res) => {
     if (d.state) { const st = canonState(d.state); if (!st) return res.status(400).json({ error: 'Choose a valid Nigerian state' }); Object.assign(fields, { state: st, stateKey: key(st), ...(d.area && { area: d.area, areaKey: key(d.area) }) }); }
     if (d.coverImage) fields.coverImage = d.coverImage;
   } else {
-    const { delivery, capacity = CAPACITY.DEFAULT, ...d } = phys.parse(req.body); vis = d.visibility; const st = canonState(d.state); if (!st) return res.status(400).json({ error: 'Choose a valid Nigerian state' });
+    const { capacity = CAPACITY.DEFAULT, ...d } = phys.parse(req.body); vis = d.visibility; const st = canonState(d.state); if (!st) return res.status(400).json({ error: 'Choose a valid Nigerian state' });
     if (!validCapacity(capacity)) throw httpError(400, `Room size must be between ${CAPACITY.MIN} and ${CAPACITY.MAX} members.`, 'BAD_CAPACITY');
     const min = Number(await getSetting('minPhysicalOrderKobo')); // the minimum applies to the order value only: delivery is not counted, and subscription rooms are exempt
     if (d.targetAmount < min) throw httpError(400, `A shopping room needs an estimated order value of at least ₦${(min / 100).toLocaleString('en-NG')} (delivery fee not included).`, 'MIN_ORDER');
     const buf = Math.min(d.bufferPercentage ?? await getSetting('bufferPercentage'), await getSetting('maxBufferPercentage'));
-    fields = { ...d, roomType: 'PHYSICAL', capacity, state: st, area: d.area, stateKey: key(st), areaKey: key(d.area), bufferPercentage: buf, closingThreshold: closingThreshold(d.targetAmount, buf), delivery: { method: delivery?.method || 'EQUAL', estimatedFee: delivery?.estimatedFee || 0, feeStatus: 'ESTIMATED', updatedAt: new Date() } };
+    fields = { ...d, roomType: 'PHYSICAL', capacity, state: st, area: d.area, stateKey: key(st), areaKey: key(d.area), bufferPercentage: buf, closingThreshold: closingThreshold(d.targetAmount, buf), delivery: { method: 'EQUAL', estimatedFee: 0, feeStatus: 'ESTIMATED', updatedAt: new Date() } };
   }
   let token; const extra = {};
   if (vis === 'PRIVATE') { token = crypto.randomBytes(24).toString('hex'); extra.invitationTokenHash = hash(token); extra.invitationExpiresAt = new Date(Date.now() + 7 * 864e5); }
