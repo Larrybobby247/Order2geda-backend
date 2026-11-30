@@ -22,7 +22,7 @@ const roomSchema = new Schema({
   catalogCategory:String, catalogProduct:{type:oid,ref:'CatalogProduct'}, catalogPlan:{type:oid,ref:'CatalogPlan'},
   capacity:Number, // creator included; 2-10; undefined on legacy rooms = uncapped
   communicationStatus:{type:String,enum:['OPEN','CLOSED'],default:'OPEN'}, communicationClosedAt:Date,
-  delivery:{ method:{type:String,enum:['EQUAL','PROPORTIONAL']}, estimatedFee:Number, confirmedFee:Number, feeStatus:{type:String,enum:['ESTIMATED','CONFIRMED']}, updatedBy:{type:oid,ref:'User'}, updatedAt:Date, lastShares:Object },
+  delivery:{ method:{type:String,enum:['EQUAL','PROPORTIONAL']}, estimatedFee:Number, confirmedFee:Number, feeStatus:{type:String,enum:['ESTIMATED','CONFIRMED']}, updatedBy:{type:oid,ref:'User'}, updatedAt:Date, verifiedBy:{type:oid,ref:'User'}, verifiedAt:Date, lastShares:Object },
   subscription:{ productName:String, planName:String, categoryName:String, icon:String, billingPeriod:String, durationMonths:Number, sharingNotes:String,
     price:{ currency:String, officialPrice:Number, exchangeRate:Number, convertedKobo:Number, priceVerified:Boolean, capturedAt:Date },
     totalKobo:Number, perMemberKobo:Number, fundingTargetKobo:Number, feeRate:{type:Number,default:0},
