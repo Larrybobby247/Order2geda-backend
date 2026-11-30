@@ -2,6 +2,7 @@ import test from 'node:test'; import assert from 'node:assert';
 import { toKobo, priceSnapshot, splitSubscription, validCapacity, feeFor, contributionStatus, CAPACITY, MIN_PHYSICAL_ORDER_KOBO } from './utils/pricing.js';
 import { allocateDelivery } from './utils/delivery.js';
 import { naira } from './utils/money.js';
+import { amountMatches } from './services/paystack.js';
 test('$20 x ₦1,500 = ₦30,000 (USD cents x rate = kobo)', () => assert.equal(toKobo({ currency: 'USD', officialPrice: 2000 }, 1500), naira(30000)));
 test('NGN plans are never converted (rate cannot be applied twice)', () => { assert.equal(toKobo({ currency: 'NGN', officialPrice: 850000 }, 1500), 850000); assert.equal(toKobo({ currency: 'NGN', officialPrice: 850000 }, 9999), 850000); });
 test('snapshot stores currency, original price, rate and converted price', () => { const s = priceSnapshot({ currency: 'USD', officialPrice: 6999, priceVerified: true }, 1500); assert.deepEqual([s.currency, s.officialPrice, s.exchangeRate, s.convertedKobo], ['USD', 6999, 1500, 10498500]); assert.equal(priceSnapshot({ currency: 'NGN', officialPrice: 400000 }, 1500).exchangeRate, null); });
@@ -16,3 +17,11 @@ test('equal delivery: ₦25,000 / 5 = ₦5,000 each', () => { const a = allocate
 test('proportional delivery: 50k/30k/20k of ₦20,000 = 10k/6k/4k', () => { const a = allocateDelivery({ method: 'PROPORTIONAL', totalKobo: naira(20000), members: [{ id: 'A', valueKobo: naira(50000) }, { id: 'B', valueKobo: naira(30000) }, { id: 'C', valueKobo: naira(20000) }] }); assert.deepEqual(a.map((x) => x.shareKobo), [naira(10000), naira(6000), naira(4000)]); assert.deepEqual(a.map((x) => x.percent), [50, 30, 20]); });
 test('shares always add up exactly, even when not divisible', () => { for (const method of ['EQUAL', 'PROPORTIONAL']) for (const total of [1, 7, 100001, 999999]) { const a = allocateDelivery({ method, totalKobo: total, members: [{ id: 1, valueKobo: 333 }, { id: 2, valueKobo: 777 }, { id: 3, valueKobo: 1 }] }); assert.equal(a.reduce((s, x) => s + x.shareKobo, 0), total); } });
 test('proportional falls back to equal when nobody has items; no fee or no members is safe', () => { assert.deepEqual(allocateDelivery({ method: 'PROPORTIONAL', totalKobo: 1000, members: [{ id: 1, valueKobo: 0 }, { id: 2, valueKobo: 0 }] }).map((x) => x.shareKobo), [500, 500]); assert.deepEqual(allocateDelivery({ totalKobo: 0, members: [{ id: 1 }] }).map((x) => x.shareKobo), [0]); assert.deepEqual(allocateDelivery({ totalKobo: 100, members: [] }), []); });
+test('payment matching: exact amount, fee passed to customer, underpayment and wrong currency', () => {
+  assert.equal(amountMatches(300000, { amount: 300000, currency: 'NGN' }), true);
+  assert.equal(amountMatches(300000, { amount: 304500, requested_amount: 300000, currency: 'NGN' }), true); // Paystack fee added on top: still a genuine success
+  assert.equal(amountMatches(300000, { amount: 299999, currency: 'NGN' }), false); // underpaid
+  assert.equal(amountMatches(300000, { amount: 300000, currency: 'USD' }), false);
+  assert.equal(amountMatches(300000, { amount: 450000, requested_amount: 450000 }), false);
+  assert.equal(amountMatches(300000, 300000), true); assert.equal(amountMatches(300000, 1), false); assert.equal(amountMatches(300000, undefined), false);
+});
