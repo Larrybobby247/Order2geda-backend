@@ -21,7 +21,8 @@ export const PRODUCTS = [
     P('plus', 'ChatGPT Plus', 'NGN', 3150000, { sortOrder: 2, sourceNote: `Nigerian price incl. VAT read from chatgpt.com/pricing by a third party, ${CHECKED}. OpenAI's global list price is $20/month. Confirm at checkout before verifying.` })] },
   { slug: 'claude', category: 'ai-tools', name: 'Claude', icon: '✳️', sortOrder: 2, plans: [
     P('pro', 'Claude Pro', 'USD', 2000, { sortOrder: 1, priceVerified: true, sourceNote: `claude.com/pricing: $20/month billed monthly ($200/yr if billed annually), ${CHECKED}. Individual plan: check Anthropic's terms before enabling group use.` }),
-    P('max-5x', 'Claude Max 5x', 'USD', 10000, { sortOrder: 2, priceVerified: true, sourceNote: `support.claude.com "What is the Max plan": $100/month, ${CHECKED}. Individual plan: check Anthropic's terms before enabling group use.` })] },
+    P('pro-yearly', 'Claude Pro (yearly)', 'USD', 20000, { sortOrder: 2, planGroup: 'pro', billingPeriod: 'YEARLY', durationMonths: 12, priceVerified: true, sourceNote: `claude.com/pricing: $200 per year when billed annually, ${CHECKED}. Individual plan: check Anthropic's terms before enabling group use.` }),
+    P('max-5x', 'Claude Max 5x', 'USD', 10000, { sortOrder: 3, priceVerified: true, sourceNote: `support.claude.com "What is the Max plan": $100/month, ${CHECKED}. Individual plan: check Anthropic's terms before enabling group use.` })] },
   { slug: 'kimi', category: 'ai-tools', name: 'Kimi', icon: '🌙', sortOrder: 3 },
   { slug: 'netflix', category: 'entertainment', name: 'Netflix', icon: '🎞️', sortOrder: 1, plans: [
     P('mobile', 'Netflix Mobile', 'NGN', 250000, { sortOrder: 1, priceVerified: true, sourceNote: `help.netflix.com/en/node/24926/ng: ₦2,500/month, ${CHECKED}.` }),
@@ -42,3 +43,9 @@ export const PRODUCTS = [
     P('pro-yearly', 'Canva Pro (yearly)', 'USD', 18000, { sortOrder: 2, billingPeriod: 'YEARLY', durationMonths: 12, sourceNote: `US list price read from canva.com/pricing by a third party, ${CHECKED}. Verify before enabling.` })] },
   { slug: 'capcut', category: 'video-editing', name: 'CapCut', icon: '✂️', sortOrder: 1 }, { slug: 'filmora', category: 'video-editing', name: 'Filmora', icon: '🎥', sortOrder: 2 },
 ];
+
+// Brand logos: the provider's own site icon (served by Google's favicon service). Admins can replace any of them with an uploaded logo.
+const fav = (d) => (d.includes('/') ? `https://www.google.com/s2/favicons?sz=128&domain_url=https://${d}` : `https://www.google.com/s2/favicons?sz=128&domain=${d}`);
+const SITES = { temu: 'temu.com', shein: 'shein.com', aliexpress: 'aliexpress.com', chatgpt: 'chatgpt.com', claude: 'claude.ai', kimi: 'kimi.com', netflix: 'netflix.com', spotify: 'spotify.com', nordvpn: 'nordvpn.com', expressvpn: 'expressvpn.com',
+  'creative-cloud': 'adobe.com/creativecloud.html', photoshop: 'adobe.com/products/photoshop.html', illustrator: 'adobe.com/products/illustrator.html', 'premiere-pro': 'adobe.com/products/premiere.html', 'canva-pro': 'canva.com', capcut: 'capcut.com', filmora: 'filmora.wondershare.com' };
+for (const p of PRODUCTS) { const d = SITES[p.slug]; if (d) { p.website = 'https://' + d.split('/')[0]; p.logo = fav(d); } for (const pl of p.plans || []) pl.planGroup = pl.planGroup || pl.slug.replace(/-(monthly|quarterly|yearly|annual)$/, ''); }
