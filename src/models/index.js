@@ -119,11 +119,12 @@ export const AuditLog = model('AuditLog', new Schema({
 
 // ---- Catalogue: categories -> products -> plans. Managed by admins; users can only choose from it, never type a price.
 export const CatalogCategory = model('CatalogCategory', new Schema({ slug:{type:String,unique:true,required:true}, name:{type:String,required:true}, description:String, icon:String,
-  kind:{type:String,enum:['PHYSICAL','SUBSCRIPTION'],default:'SUBSCRIPTION'}, sortOrder:{type:Number,default:100}, active:{type:Boolean,default:true} }, t));
+  kind:{type:String,enum:['PHYSICAL','SUBSCRIPTION'],default:'SUBSCRIPTION'}, logo:String, sortOrder:{type:Number,default:100}, active:{type:Boolean,default:true} }, t));
 export const CatalogProduct = model('CatalogProduct', new Schema({ slug:{type:String,unique:true,required:true}, category:{type:String,index:true,required:true}, name:{type:String,required:true}, description:String, icon:String,
-  website:String, sortOrder:{type:Number,default:100}, active:{type:Boolean,default:true} }, t));
+  website:String, logo:String, sortOrder:{type:Number,default:100}, active:{type:Boolean,default:true} }, t));
 // officialPrice is the provider's own price in minor units (USD cents or NGN kobo). Naira is computed, never stored as the source of truth.
-export const CatalogPlan = model('CatalogPlan', new Schema({ slug:{type:String,required:true}, product:{type:oid,ref:'CatalogProduct',index:true,required:true}, name:{type:String,required:true}, description:String,
+export const CatalogPlan = model('CatalogPlan', new Schema({ slug:{type:String,required:true}, product:{type:oid,ref:'CatalogProduct',index:true,required:true}, name:{type:String,required:true}, description:String, logo:String,
+  planGroup:String, // plans of one product with the same planGroup are the same plan billed monthly / yearly etc.; the room creator picks the period
   currency:{type:String,enum:['USD','NGN'],required:true}, officialPrice:{type:Number,required:true,min:1}, billingPeriod:{type:String,enum:['MONTHLY','QUARTERLY','SEMI_ANNUAL','YEARLY','ONE_TIME'],default:'MONTHLY'}, durationMonths:{type:Number,default:1},
   minMembers:{type:Number,default:2}, maxMembers:{type:Number,default:10},
   groupEligible:{type:Boolean,default:false}, sharingNotes:String, // admin confirms the provider's terms allow group use before enabling
