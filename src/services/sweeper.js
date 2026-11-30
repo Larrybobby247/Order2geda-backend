@@ -18,10 +18,10 @@ export async function sweepExpired() {
 // markPaid is idempotent, so running this on every instance is safe. A gateway-reported failure is recorded only for subscription payments.
 export async function reconcilePayments(io) {
   const out = { checked: 0, confirmed: 0, failed: 0 }; if (!process.env.PAYSTACK_SECRET_KEY) return out;
-  const stale = await Payment.find({ status: 'PENDING', createdAt: { $lt: new Date(Date.now() - 5 * 60000), $gt: new Date(Date.now() - 3 * 864e5) } }).limit(100);
+  const stale = await Payment.find({ status: 'PENDING', createdAt: { $lt: new Date(Date.now() - 5 * 60000), $gt: new Date(Date.now() - 7 * 864e5) } }).limit(100);
   for (const p of stale) { out.checked++; try {
     const v = await paystack.verify(p.providerReference); const st = v?.data?.status;
-    if (st === 'success') { await markPaid(p.providerReference, v.data.amount, io); out.confirmed++; }
+    if (st === 'success') { await markPaid(p.providerReference, v.data, io); out.confirmed++; }
     else if (p.kind === 'SUBSCRIPTION' && ['failed', 'reversed'].includes(st)) { if (await markSubscriptionFailed(p.providerReference)) out.failed++; }
   } catch (e) { console.error('reconcile', p.providerReference, e.message); } }
   return out;

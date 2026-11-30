@@ -59,9 +59,14 @@ export async function startProductPayment(roomId, user) {
   return { authorizationUrl: ps.data.authorization_url, reference, order };
 }
 // ---- payment confirmation (idempotent; called only with Paystack-verified data) ----
-export async function markPaid(reference, paidKobo, io) {
+export async function markPaid(reference, paid, io) { // `paid` is Paystack's verified transaction data (or a plain kobo amount)
   const pay = await Payment.findOne({ providerReference: reference }); if (!pay) return null;
-  if (paidKobo !== pay.amount) throw new Error('Amount mismatch');
+  if (pay.status !== 'SUCCESS' && !paystack.amountMatches(pay.amount, paid)) {
+    console.error('payment amount mismatch', { reference, expected: pay.amount, amount: paid?.amount ?? paid, requested_amount: paid?.requested_amount, currency: paid?.currency });
+    const first = await Payment.findOneAndUpdate({ _id: pay._id, flag: { $ne: 'AMOUNT_MISMATCH' } }, { flag: 'AMOUNT_MISMATCH' }); // visible in Admin > Payments; admins are told once
+    if (first) for (const a of await User.find({ role: 'ADMIN' }).select('_id')) notify(a._id, 'refund', 'Payment needs review', `Paystack reports reference ${reference} as paid but its amount does not match (expected ${pay.amount} kobo, got ${paid?.amount ?? paid}). Review it in Admin > Payments.`);
+    throw new Error('Amount mismatch');
+  }
   if (pay.kind === 'SHIPPING') return markShippingPaid(pay, io);
   if (pay.kind === 'SUBSCRIPTION') return markSubscriptionPaid(pay, io); // same verified-payment pipeline, subscription bookkeeping
   const session = await mongoose.startSession(); let outcome = null;
