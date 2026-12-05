@@ -21,12 +21,36 @@ export const sendTemplate = (to, template, data) => dispatch({ to, ...render(tem
 export const sendEmail = (to, subject, text) => sendTemplate(to, 'notification', { title: subject, body: text });
 export const queueStats = async () => (queue ? queue.getJobCounts('waiting', 'active', 'failed', 'delayed') : null);
 let fcm;
-async function sendPush(tokens, title, body) {
-  if (!tokens?.length || !process.env.FIREBASE_SERVICE_ACCOUNT) return;
+// Mobile app tokens look like ExponentPushToken[...]; web tokens are FCM registration tokens. Each goes to its own provider.
+const isExpoToken = (t) => /^Expo(nent)?PushToken\[.+\]$/.test(String(t));
+async function sendExpoPush(userId, tokens, title, body, data) {
+  if (!tokens.length) return;
+  try {
+    for (let i = 0; i < tokens.length; i += 100) { // Expo accepts up to 100 messages per request
+      const chunk = tokens.slice(i, i + 100);
+      const r = await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(process.env.EXPO_ACCESS_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_ACCESS_TOKEN}` } : {}) },
+        body: JSON.stringify(chunk.map((to) => ({ to, title, body, sound: 'default', channelId: 'default', priority: 'high', data }))),
+      });
+      const j = await r.json().catch(() => ({}));
+      // Drop tokens Expo says no longer exist (app uninstalled / token rotated) so we stop sending to them.
+      const dead = (j.data || []).map((t, idx) => (t.status === 'error' && t.details?.error === 'DeviceNotRegistered' ? chunk[idx] : null)).filter(Boolean);
+      if (dead.length) await User.updateOne({ _id: userId }, { $pull: { fcmTokens: { $in: dead } } });
+    }
+  } catch (e) { console.error('expo push failed', e.message); }
+}
+async function sendFcmPush(tokens, title, body) {
+  if (!tokens.length || !process.env.FIREBASE_SERVICE_ACCOUNT) return;
   try {
     if (!fcm) { const admin = (await import('firebase-admin')).default; admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) }); fcm = admin.messaging(); }
     await fcm.sendEachForMulticast({ tokens, notification: { title, body } });
   } catch (e) { console.error('push failed', e.message); }
+}
+async function sendPush(userId, tokens, title, body, entity) {
+  if (!tokens?.length) return;
+  const data = { kind: entity?.kind, id: entity?.id ? String(entity.id) : undefined, path: pathFor(entity) }; // the app opens the right screen from this when a notification is tapped
+  await Promise.all([sendExpoPush(userId, tokens.filter(isExpoToken), title, body, data), sendFcmPush(tokens.filter((t) => !isExpoToken(t)), title, body)]);
 }
 const pathFor = (e) => (e?.kind === 'Room' ? `/app/rooms/${e.id}` : e?.kind === 'Order' ? '/app/orders' : e?.kind === 'Invoice' ? `/app/shipping/${e.id}` : '/app/notifications');
 export async function notify(userId, type, title, body, relatedEntity, io = _io, email = null) {
@@ -39,6 +63,6 @@ export async function notify(userId, type, title, body, relatedEntity, io = _io,
       const t = email?.template || 'notification';
       sendTemplate(u.email, t, { title, body, path: pathFor(relatedEntity), ...(email?.data || {}), name: u.fullName });
     }
-    if (u?.notificationPreferences?.push !== false) sendPush(u.fcmTokens, title, body);
+    if (u?.notificationPreferences?.push !== false) sendPush(u._id, u.fcmTokens, title, body, relatedEntity);
   } catch (e) { console.error('notify failed', e.message); }
 }
