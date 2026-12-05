@@ -1,0 +1,70 @@
+--- src/services/notify.js	2026-11-30 21:09:48.000000000 +0000
++++ /home/claude/out/backend-changes/src/services/notify.js	2026-12-05 07:31:16.059468590 +0000
+@@ -21,13 +21,37 @@
+ export const sendEmail = (to, subject, text) => sendTemplate(to, 'notification', { title: subject, body: text });
+ export const queueStats = async () => (queue ? queue.getJobCounts('waiting', 'active', 'failed', 'delayed') : null);
+ let fcm;
+-async function sendPush(tokens, title, body) {
+-  if (!tokens?.length || !process.env.FIREBASE_SERVICE_ACCOUNT) return;
++// Mobile app tokens look like ExponentPushToken[...]; web tokens are FCM registration tokens. Each goes to its own provider.
++const isExpoToken = (t) => /^Expo(nent)?PushToken\[.+\]$/.test(String(t));
++async function sendExpoPush(userId, tokens, title, body, data) {
++  if (!tokens.length) return;
++  try {
++    for (let i = 0; i < tokens.length; i += 100) { // Expo accepts up to 100 messages per request
++      const chunk = tokens.slice(i, i + 100);
++      const r = await fetch('https://exp.host/--/api/v2/push/send', {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(process.env.EXPO_ACCESS_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_ACCESS_TOKEN}` } : {}) },
++        body: JSON.stringify(chunk.map((to) => ({ to, title, body, sound: 'default', channelId: 'default', priority: 'high', data }))),
++      });
++      const j = await r.json().catch(() => ({}));
++      // Drop tokens Expo says no longer exist (app uninstalled / token rotated) so we stop sending to them.
++      const dead = (j.data || []).map((t, idx) => (t.status === 'error' && t.details?.error === 'DeviceNotRegistered' ? chunk[idx] : null)).filter(Boolean);
++      if (dead.length) await User.updateOne({ _id: userId }, { $pull: { fcmTokens: { $in: dead } } });
++    }
++  } catch (e) { console.error('expo push failed', e.message); }
++}
++async function sendFcmPush(tokens, title, body) {
++  if (!tokens.length || !process.env.FIREBASE_SERVICE_ACCOUNT) return;
+   try {
+     if (!fcm) { const admin = (await import('firebase-admin')).default; admin.initializeApp({ credential: admin.credential.cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) }); fcm = admin.messaging(); }
+     await fcm.sendEachForMulticast({ tokens, notification: { title, body } });
+   } catch (e) { console.error('push failed', e.message); }
+ }
++async function sendPush(userId, tokens, title, body, entity) {
++  if (!tokens?.length) return;
++  const data = { kind: entity?.kind, id: entity?.id ? String(entity.id) : undefined, path: pathFor(entity) }; // the app opens the right screen from this when a notification is tapped
++  await Promise.all([sendExpoPush(userId, tokens.filter(isExpoToken), title, body, data), sendFcmPush(tokens.filter((t) => !isExpoToken(t)), title, body)]);
++}
+ const pathFor = (e) => (e?.kind === 'Room' ? `/app/rooms/${e.id}` : e?.kind === 'Order' ? '/app/orders' : e?.kind === 'Invoice' ? `/app/shipping/${e.id}` : '/app/notifications');
+ export async function notify(userId, type, title, body, relatedEntity, io = _io, email = null) {
+   try {
+@@ -39,6 +63,6 @@
+       const t = email?.template || 'notification';
+       sendTemplate(u.email, t, { title, body, path: pathFor(relatedEntity), ...(email?.data || {}), name: u.fullName });
+     }
+-    if (u?.notificationPreferences?.push !== false) sendPush(u.fcmTokens, title, body);
++    if (u?.notificationPreferences?.push !== false) sendPush(u._id, u.fcmTokens, title, body, relatedEntity);
+   } catch (e) { console.error('notify failed', e.message); }
+ }
+--- src/routes/me.js	2026-11-30 21:09:48.000000000 +0000
++++ /home/claude/out/backend-changes/src/routes/me.js	2026-12-05 07:31:16.059626581 +0000
+@@ -31,7 +31,16 @@
+   const { email, push, chatEmail } = req.body;
+   await User.updateOne({ _id: req.user._id }, { notificationPreferences: { email: email !== false, push: push !== false, chatEmail: !!chatEmail } }); res.json({ ok: true });
+ }));
+-r.post('/push-token', wrap(async (req, res) => { await User.updateOne({ _id: req.user._id }, { $addToSet: { fcmTokens: String(req.body.token) } }); res.json({ ok: true }); }));
++// Registers a device push token (FCM token from the website, ExponentPushToken from the mobile app). $addToSet prevents duplicate registrations.
++const pushToken = z.object({ token: z.string().trim().min(10).max(4096), platform: z.enum(['ios', 'android', 'web']).optional() });
++r.post('/push-token', wrap(async (req, res) => {
++  const { token } = pushToken.parse(req.body);
++  await User.updateMany({ _id: { $ne: req.user._id }, fcmTokens: token }, { $pull: { fcmTokens: token } }); // a handset belongs to one account at a time (e.g. after someone else logs in on it)
++  await User.updateOne({ _id: req.user._id }, { $addToSet: { fcmTokens: token } });
++  res.json({ ok: true });
++}));
++// Called by the mobile app on logout so this account stops receiving pushes on that phone.
++r.post('/push-token/remove', wrap(async (req, res) => { const { token } = pushToken.pick({ token: true }).parse(req.body); await User.updateOne({ _id: req.user._id }, { $pull: { fcmTokens: token } }); res.json({ ok: true }); }));
+ const SAFE = '-passwordHash -totpSecret -verifyTokenHash -resetTokenHash';
+ const addr = z.object({ recipientName: z.string().max(80), phone: z.string().max(20), line1: z.string().max(200), city: z.string().max(80), state: z.string().max(60), landmark: z.string().max(120) }).partial();
+ r.patch('/profile', wrap(async (req, res) => {
