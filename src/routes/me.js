@@ -31,7 +31,16 @@ r.patch('/preferences', wrap(async (req, res) => {
   const { email, push, chatEmail } = req.body;
   await User.updateOne({ _id: req.user._id }, { notificationPreferences: { email: email !== false, push: push !== false, chatEmail: !!chatEmail } }); res.json({ ok: true });
 }));
-r.post('/push-token', wrap(async (req, res) => { await User.updateOne({ _id: req.user._id }, { $addToSet: { fcmTokens: String(req.body.token) } }); res.json({ ok: true }); }));
+// Registers a device push token (FCM token from the website, ExponentPushToken from the mobile app). $addToSet prevents duplicate registrations.
+const pushToken = z.object({ token: z.string().trim().min(10).max(4096), platform: z.enum(['ios', 'android', 'web']).optional() });
+r.post('/push-token', wrap(async (req, res) => {
+  const { token } = pushToken.parse(req.body);
+  await User.updateMany({ _id: { $ne: req.user._id }, fcmTokens: token }, { $pull: { fcmTokens: token } }); // a handset belongs to one account at a time (e.g. after someone else logs in on it)
+  await User.updateOne({ _id: req.user._id }, { $addToSet: { fcmTokens: token } });
+  res.json({ ok: true });
+}));
+// Called by the mobile app on logout so this account stops receiving pushes on that phone.
+r.post('/push-token/remove', wrap(async (req, res) => { const { token } = pushToken.pick({ token: true }).parse(req.body); await User.updateOne({ _id: req.user._id }, { $pull: { fcmTokens: token } }); res.json({ ok: true }); }));
 const SAFE = '-passwordHash -totpSecret -verifyTokenHash -resetTokenHash';
 const addr = z.object({ recipientName: z.string().max(80), phone: z.string().max(20), line1: z.string().max(200), city: z.string().max(80), state: z.string().max(60), landmark: z.string().max(120) }).partial();
 r.patch('/profile', wrap(async (req, res) => {
